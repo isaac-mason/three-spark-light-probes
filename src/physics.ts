@@ -55,7 +55,7 @@ export type Physics = {
 
 // A single spawned debris box: its physics body id plus the half-extents used to
 // build the matching three.js mesh (see index.ts). Bodies are pooled, so we hold the
-// id — never the body reference — and re-fetch with rigidBody.get each frame.
+// id - never the body reference - and re-fetch with rigidBody.get each frame.
 export type Debris = {
     id: BodyId;
     halfExtents: Vec3;
@@ -69,7 +69,7 @@ export function initPhysics(): Physics {
 /**
  * Create the zero-g player: a dynamic collision sphere with linear damping so it coasts
  * then slows. We drive it by adding velocity along the thrust direction (controls.ts)
- * and read back only its position for the camera — its orientation is the mouse look, so
+ * and read back only its position for the camera - its orientation is the mouse look, so
  * we let the body spin freely and ignore it. Collides with the ship and the debris.
  */
 export function createPlayer(physics: Physics, position: Vec3): BodyId {
@@ -95,7 +95,7 @@ export function updatePhysics(physics: Physics, dt: number): void {
 
 /**
  * Add the splat scene's collision geometry as a single static triangle-mesh body.
- * Returns the body id — don't hold the body reference, it's pooled (see crashcat README).
+ * Returns the body id - don't hold the body reference, it's pooled (see crashcat README).
  */
 export function createSplatCollider(physics: Physics, collider: Collider): BodyId {
     const shape = triangleMesh.create({
@@ -134,7 +134,7 @@ export function spawnDebrisBox(
         objectLayer: OBJECT_LAYER_MOVING,
         restitution: 0.4,
         friction: 0.3,
-        // Low damping so the initial drift/tumble persists — floating, not falling.
+        // Low damping so the initial drift/tumble persists - floating, not falling.
         linearDamping: 0.05,
         angularDamping: 0.05,
     });
@@ -153,7 +153,7 @@ const randHalfExtents = (): Vec3 => {
 const gentleDrift = (): Vec3 => [randSigned(DEBRIS_DRIFT), randSigned(DEBRIS_DRIFT), randSigned(DEBRIS_DRIFT)];
 
 /**
- * Spawn a cluster of dynamic box bodies scattered around `anchor` — the fallback used
+ * Spawn a cluster of dynamic box bodies scattered around `anchor` - the fallback used
  * only when the probe grid isn't available to scatter across the ship.
  */
 export function spawnDebris(physics: Physics, anchor: Vec3, count: number): Debris[] {
@@ -171,7 +171,7 @@ export function spawnDebris(physics: Physics, anchor: Vec3, count: number): Debr
 
 /**
  * Scatter `count` debris boxes across the ship by dropping each at a random point drawn
- * from `sites` (the baked probe-grid positions — already filtered to sit in open space
+ * from `sites` (the baked probe-grid positions - already filtered to sit in open space
  * near surfaces, so boxes land in reachable spots rather than buried in geometry).
  */
 export function spawnScatteredDebris(physics: Physics, sites: Vec3[], count: number): Debris[] {
@@ -186,7 +186,7 @@ export function spawnScatteredDebris(physics: Physics, sites: Vec3[], count: num
 
 /**
  * Fire a single debris box from `origin` along `direction` (a unit vector) at SHOOT_SPEED
- * with a random size and tumble — the click-to-shoot action (controls.ts / index.ts).
+ * with a random size and tumble - the click-to-shoot action (controls.ts / index.ts).
  */
 export function shootDebris(physics: Physics, origin: Vec3, direction: Vec3): Debris {
     const velocity: Vec3 = [direction[0] * SHOOT_SPEED, direction[1] * SHOOT_SPEED, direction[2] * SHOOT_SPEED];

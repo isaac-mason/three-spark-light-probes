@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 // Triangle-mesh collision geometry: flat world-space vertex positions (xyz triples)
 // and triangle indices, ready to hand to crashcat's triangleMesh.create (see
-// physics.ts). Mirrors the shape space-fetch bakes into a .bin — here we extract it
+// physics.ts). Mirrors the shape space-fetch bakes into a .bin - here we extract it
 // straight from a .glb at load time instead.
 export type Collider = {
     positions: Float32Array;

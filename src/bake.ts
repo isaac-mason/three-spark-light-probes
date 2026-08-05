@@ -1,7 +1,7 @@
 /**
  * Offline light-probe bake harness.
  *
- * A deliberately minimal scene — JUST the splat — so each probe capture integrates
+ * A deliberately minimal scene - JUST the splat - so each probe capture integrates
  * only the scene environment (no fill lights, no demo meshes). The .spz is loaded
  * with `nonLod: true`, decoding the WHOLE splat into a non-paged set, so
  * `splat.initialized` resolving is a real "everything is in memory" guarantee.
@@ -16,22 +16,23 @@ import * as THREE from 'three';
 
 import {
     bakeProbeGrid,
-    buildProbeGridPositions,
+    buildDenseLattice,
     buildSplatGrid,
     captureCubeFacesAt,
     filterProbesBySplatProximity,
     localSplatDensity,
     occupancyBounds,
-    serializeProbeGrid,
+    packProbeAtlas,
+    serializeProbeGridFile,
 } from './light-probes';
 import {
     CAMERA_TARGET,
-    PROBE_BLEND_RADIUS,
     PROBE_BOUNDS_CELL,
     PROBE_BOUNDS_MIN_COUNT,
     PROBE_BOX_INSET,
     PROBE_DENSITY_MIN,
     PROBE_DENSITY_RADIUS,
+    PROBE_INTENSITY,
     PROBE_SATURATION,
     PROBE_SPACING,
     PROBE_SURFACE_CELL,
@@ -47,7 +48,7 @@ declare global {
     }
 }
 
-// Collect every splat center into one flat [x,y,z, x,y,z, …] buffer, in a single pass.
+// Collect every splat center into one flat [x,y,z, x,y,z, ...] buffer, in a single pass.
 // Both the robust bounds and the occupancy grid (splat-distance probe culling) read
 // from this, so we only walk the millions of splats once.
 function collectSplatCenters(splat: SplatMesh): { centers: Float32Array; count: number } {
@@ -72,7 +73,7 @@ function downloadText(filename: string, text: string): void {
     URL.revokeObjectURL(url);
 }
 
-// Capture the six per-face renders at `pos` (raw — no colour/flip/SH) and lay them
+// Capture the six per-face renders at `pos` (raw - no colour/flip/SH) and lay them
 // out in a horizontal strip data URL: exactly what the SH sees, so you can confirm
 // all six faces are populated + distinct.
 async function captureFaceStrip(
@@ -96,9 +97,10 @@ async function captureFaceStrip(
 }
 
 async function main(): Promise<void> {
-    // Square canvas at the capture resolution: we read the canvas framebuffer back
-    // per face, so its size IS the face size. pixelRatio 1 so drawing buffer == size.
-    const FACE_SIZE = 256;
+    // Square canvas at the capture resolution: we render each cube face to the canvas and
+    // read the framebuffer back, so its size IS the face size. 128 is plenty for order-2 SH.
+    // pixelRatio 1 so the drawing buffer == size.
+    const FACE_SIZE = 128;
     const scene = new THREE.Scene();
     const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
     renderer.setPixelRatio(1);
@@ -111,23 +113,23 @@ async function main(): Promise<void> {
     scene.add(spark);
 
     // nonLod: true decodes the whole source .spz into a non-paged PackedSplats set,
-    // so `splat.initialized` resolving means every splat is resident — exactly the
+    // so `splat.initialized` resolving means every splat is resident - exactly the
     // guarantee the bake needs (no per-probe streaming/settle to worry about). We
     // bake from the .spz, not the runtime .rad, precisely so we get full residency.
     const splat = new SplatMesh({ url: encodeURI(SPLAT_BAKE_URL), nonLod: true });
     scene.add(splat);
     await splat.initialized;
-    console.log(`bake: splat fully resident — ${splat.numSplats.toLocaleString()} splats`);
+    console.log(`bake: splat fully resident - ${splat.numSplats.toLocaleString()} splats`);
 
-    // Warm-up: render real frames (yielding to the event loop each time) so Spark
-    // builds its splat instances + first sort before we start capturing. The per-face
-    // settle in captureCubeFaces handles the rest; this just primes the pump.
+    // Warm-up: render real frames (yielding to the event loop each time) so Spark builds its
+    // splat instances + first sort before we start capturing. The per-face settle in
+    // captureCubeFaces handles the rest; this just primes the pump.
     for (let i = 0; i < 30; i++) {
         renderer.render(scene, camera);
         await new Promise((r) => requestAnimationFrame(() => r(undefined)));
     }
 
-    // One pass over every splat center — reused for both the bounds fit and the
+    // One pass over every splat center - reused for both the bounds fit and the
     // occupancy grid the distance cull runs against.
     const { centers, count } = collectSplatCenters(splat);
 
@@ -137,12 +139,12 @@ async function main(): Promise<void> {
     // the calibration log below; the density cull further down uses its own finer grid.
     const fullExt = new THREE.Box3().setFromArray(centers.subarray(0, count * 3));
     const boundsGrid = buildSplatGrid(centers, count, fullExt.min, fullExt.max, PROBE_BOUNDS_CELL);
-    // Distribution of per-voxel counts among OCCUPIED (nonzero) voxels — floaters cluster in
+    // Distribution of per-voxel counts among OCCUPIED (nonzero) voxels - floaters cluster in
     // the low tail, real surfaces in the bulk, so PROBE_BOUNDS_MIN_COUNT should sit between.
     const occ = Uint32Array.from(boundsGrid.counts.filter((c) => c > 0)).sort();
     const cpct = (f: number) => occ[Math.min(occ.length - 1, Math.floor(occ.length * f))] ?? 0;
     console.log(
-        `bake: occupied bounds-voxels ${occ.length} — count p10 ${cpct(0.1)} p25 ${cpct(0.25)} ` +
+        `bake: occupied bounds-voxels ${occ.length} - count p10 ${cpct(0.1)} p25 ${cpct(0.25)} ` +
             `med ${cpct(0.5)} p75 ${cpct(0.75)} p90 ${cpct(0.9)} (cell ${PROBE_BOUNDS_CELL}m)`,
     );
 
@@ -150,54 +152,49 @@ async function main(): Promise<void> {
     const min = bbox.min.clone().addScalar(PROBE_BOX_INSET);
     const max = bbox.max.clone().addScalar(-PROBE_BOX_INSET);
     const fmt = (v: THREE.Vector3) => `(${v.x.toFixed(2)}, ${v.y.toFixed(2)}, ${v.z.toFixed(2)})`;
-    console.log(`bake: occupancy bbox ${fmt(bbox.min)} → ${fmt(bbox.max)}  (min-count ${PROBE_BOUNDS_MIN_COUNT})`);
-    console.log(`bake: probe box   ${fmt(min)} → ${fmt(max)}  (inset ${PROBE_BOX_INSET}m)`);
-    const lattice = buildProbeGridPositions(min, max, PROBE_SPACING);
-    console.log(`bake: ${lattice.length} lattice points on a ${PROBE_SPACING}m grid`);
+    console.log(`bake: occupancy bbox ${fmt(bbox.min)} -> ${fmt(bbox.max)}  (min-count ${PROBE_BOUNDS_MIN_COUNT})`);
+    console.log(`bake: probe box   ${fmt(min)} -> ${fmt(max)}  (inset ${PROBE_BOX_INSET}m)`);
+    // DENSE regular grid: every cell is baked (three's LightProbeGrid samples a 3D texture
+    // and can't ship holes - a void cell just captures dark). Fixed resolution + cell order
+    // match the atlas packer; the effective box is what the runtime shader samples against.
+    const { positions, nx, ny, nz, box } = buildDenseLattice(min, max, PROBE_SPACING);
+    console.log(`bake: dense ${nx}x${ny}x${nz} = ${positions.length} probes on a ${PROBE_SPACING}m grid`);
 
-    // Splat-aware culling: keep only lattice points near substantial geometry — enough
-    // local splat DENSITY (not a sparse/floater region), and not jammed inside a surface
-    // (captures black). Grid spans the robust bounds; floaters outside it are clamped
-    // in, which is fine for a coarse proximity test.
+    // Debris seed points: reuse the splat-proximity cull to pick OPEN cells near real
+    // geometry. This NO LONGER gates the light grid (every cell is baked) - it only decides
+    // where debris spawns, so boxes still appear in nice open spots rather than inside walls.
     const splatGrid = buildSplatGrid(centers, count, bbox.min, bbox.max, PROBE_SURFACE_CELL);
-    const { kept: positions, densities } = filterProbesBySplatProximity(lattice, splatGrid, {
+    const { kept: seedPositions } = filterProbesBySplatProximity(positions, splatGrid, {
         minClearance: PROBE_SURFACE_MIN,
         densityRadius: PROBE_DENSITY_RADIUS,
         minDensity: PROBE_DENSITY_MIN,
     });
-    // Density distribution across ALL lattice points, so PROBE_DENSITY_MIN can be
-    // calibrated from one run: the threshold should sit between the sparse tail and
-    // the surface-hugging bulk.
+    // Density distribution across ALL cells, so PROBE_DENSITY_MIN can be calibrated from one
+    // run: the threshold should sit between the sparse tail and the surface-hugging bulk.
     const allDens = Float32Array.from(
-        lattice.map((p) => localSplatDensity(splatGrid, p.x, p.y, p.z, PROBE_DENSITY_RADIUS)),
+        positions.map((p) => localSplatDensity(splatGrid, p.x, p.y, p.z, PROBE_DENSITY_RADIUS)),
     ).sort();
     const pct = (f: number) => allDens[Math.min(allDens.length - 1, Math.floor(allDens.length * f))];
     console.log(
-        `bake: lattice density (occupied-voxel fraction within ${PROBE_DENSITY_RADIUS}m) ` +
+        `bake: cell density (occupied-voxel fraction within ${PROBE_DENSITY_RADIUS}m) ` +
             `p10 ${pct(0.1).toFixed(3)} p25 ${pct(0.25).toFixed(3)} med ${pct(0.5).toFixed(3)} ` +
             `p75 ${pct(0.75).toFixed(3)} max ${pct(1).toFixed(3)}`,
     );
-    if (positions.length > 0) {
-        const sd = Float32Array.from(densities).sort();
-        console.log(
-            `bake: kept ${positions.length}/${lattice.length} probes with density ≥ ${PROBE_DENSITY_MIN} ` +
-                `(kept-density min ${sd[0].toFixed(3)} med ${sd[Math.floor(sd.length / 2)].toFixed(3)})`,
-        );
-    } else {
-        console.warn(
-            `bake: density cull rejected ALL ${lattice.length} lattice points — ` +
-                `lower PROBE_DENSITY_MIN (or raise PROBE_DENSITY_RADIUS) in src/scene.ts.`,
-        );
+    console.log(
+        `bake: ${seedPositions.length}/${positions.length} cells are open debris-seed spots (density >= ${PROBE_DENSITY_MIN})`,
+    );
+    if (seedPositions.length === 0) {
+        console.warn('bake: no open debris-seed cells - lower PROBE_DENSITY_MIN or raise PROBE_DENSITY_RADIUS in src/scene.ts.');
     }
 
-    // Guard: a mis-fit box (e.g. floaters kept by too low a min-count) would mean thousands
-    // of probes and an endless bake. Bail loudly instead — raise PROBE_BOUNDS_MIN_COUNT (to
-    // tighten the box against floaters), PROBE_DENSITY_MIN (to cull more), or PROBE_SPACING.
-    const MAX_PROBES = 3000;
+    // Guard: a mis-fit box (floaters kept by too low a min-count) blows up a DENSE grid fast
+    // (nx*ny*nz). Bail loudly instead - raise PROBE_BOUNDS_MIN_COUNT to tighten the box, or
+    // raise PROBE_SPACING to coarsen the grid.
+    const MAX_PROBES = 20000;
     if (positions.length > MAX_PROBES) {
         throw new Error(
-            `${positions.length} probes survive the cull (> ${MAX_PROBES}). The fitted box ${fmt(min)}→${fmt(max)} ` +
-                `is probably too big — raise PROBE_BOUNDS_MIN_COUNT, PROBE_DENSITY_MIN, or PROBE_SPACING in src/scene.ts.`,
+            `dense grid is ${nx}x${ny}x${nz} = ${positions.length} cells (> ${MAX_PROBES}). The fitted box ${fmt(min)}->${fmt(max)} ` +
+                `is probably too big - raise PROBE_BOUNDS_MIN_COUNT or PROBE_SPACING in src/scene.ts.`,
         );
     }
 
@@ -215,25 +212,34 @@ async function main(): Promise<void> {
         );
     }
 
-    // Six per-face renderer.render() captures per probe. Bake PROBE_SATURATION
-    // straight into the grid so the shipped JSON carries the chroma boost.
-    const grid = await bakeProbeGrid(renderer, scene, positions, {
+    // Six per-face canvas renders per probe. Bake PROBE_SATURATION straight into the SH so
+    // the shipped atlas carries the chroma boost. Coefficients come back in `positions` order.
+    const probeSH = await bakeProbeGrid(renderer, scene, positions, {
         resolution: FACE_SIZE,
-        blendRadius: PROBE_BLEND_RADIUS,
         saturation: PROBE_SATURATION,
         onProgress: (done, total) => {
-            if (done % 32 === 0 || done === total) console.log(`bake: ${done}/${total} probes`);
+            if (done % 64 === 0 || done === total) console.log(`bake: ${done}/${total} probes`);
         },
     });
-    const dc = grid.sh.map((sh) => sh.coefficients[0].length());
-    console.log(
-        `bake: done ${grid.positions.length} probes, DC min ${Math.min(...dc).toFixed(3)} max ${Math.max(...dc).toFixed(3)}`,
-    );
 
-    const json = serializeProbeGrid(grid);
+    // Bake the runtime intensity into the coefficients too: our volume shader (probe-volume-
+    // material.ts) has no per-probe intensity multiplier - unlike the old per-mesh LightProbe
+    // path, which multiplied at runtime - so it must live in the packed atlas.
+    for (const sh of probeSH) for (const c of sh.coefficients) c.multiplyScalar(PROBE_INTENSITY);
+
+    const dc = probeSH.map((sh) => sh.coefficients[0].length());
+    console.log(`bake: done ${probeSH.length} probes, DC min ${Math.min(...dc).toFixed(3)} max ${Math.max(...dc).toFixed(3)}`);
+
+    // Pack into the 3D-texture atlas layout our volume shader reads (see light-probes.ts).
+    const atlas = packProbeAtlas(probeSH, nx, ny, nz);
+    const json = serializeProbeGridFile(atlas, box, {
+        intensity: PROBE_INTENSITY,
+        saturation: PROBE_SATURATION,
+        seedPositions,
+    });
     if (window.__saveProbes) await window.__saveProbes(json);
     else downloadText('light-probes.json', json);
-    console.log('bake: saved light-probes.json');
+    console.log(`bake: saved light-probes.json (${(json.length / 1024).toFixed(0)} KB, ${nx}x${ny}x${nz} atlas)`);
     document.title = 'bake complete';
 }
 

@@ -15,12 +15,12 @@ export type ZeroGControls = {
     yaw: number;
     pitch: number;
     input: { forward: boolean; backward: boolean; left: boolean; right: boolean; up: boolean; down: boolean };
-    /** Fired on a click while the pointer is locked — index.ts spawns a box (shoot). Set
+    /** Fired on a click while the pointer is locked - index.ts spawns a box (shoot). Set
      *  after the state exists (the handler needs the scene + debris list). */
     onShoot: (() => void) | null;
 };
 
-// Initial look angles pointing CAMERA_POSITION → CAMERA_TARGET (see scene.ts).
+// Initial look angles pointing CAMERA_POSITION -> CAMERA_TARGET (see scene.ts).
 function initialAngles(): { yaw: number; pitch: number } {
     const dx = CAMERA_TARGET.x - CAMERA_POSITION.x;
     const dy = CAMERA_TARGET.y - CAMERA_POSITION.y;
@@ -29,7 +29,7 @@ function initialAngles(): { yaw: number; pitch: number } {
     return { yaw: Math.atan2(-dx, -dz), pitch: Math.asin(Math.max(-1, Math.min(1, dy / len))) };
 }
 
-// Movement keys → input flags. event.code so it's keyboard-layout independent. Space is
+// Movement keys -> input flags. event.code so it's keyboard-layout independent. Space is
 // up; Shift or Ctrl is down (both bound so either works).
 const KEY_TO_INPUT: Record<string, keyof ZeroGControls['input']> = {
     KeyW: 'forward',
@@ -68,7 +68,7 @@ export function initZeroGControls(
     };
 
     // A minimal center dot to aim your shots while the cursor is hidden (pointer lock).
-    // Not the speed HUD — just an aim reticle, shown only while locked.
+    // Not the speed HUD - just an aim reticle, shown only while locked.
     const reticle = document.createElement('div');
     reticle.style.cssText = [
         'position:fixed',
@@ -128,7 +128,7 @@ export function updateZeroGControls(controls: ZeroGControls, dt: number): void {
     const { camera, input } = controls;
     camera.quaternion.setFromEuler(new THREE.Euler(controls.pitch, controls.yaw, 0, 'YXZ'));
 
-    // Thrust axes: forward/right follow the view (so looking up + W thrusts up — true
+    // Thrust axes: forward/right follow the view (so looking up + W thrusts up - true
     // 6DOF); up/down are world-vertical for a stable ascent/descent.
     camera.getWorldDirection(_fwd);
     _right.crossVectors(_fwd, _WORLD_UP).normalize();

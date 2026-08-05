@@ -5,7 +5,14 @@ import * as THREE from 'three';
 import { loadColliderGLB } from './collider';
 import { initZeroGControls, syncZeroGCamera, updateZeroGControls, type ZeroGControls } from './controls';
 import { attachProbeGizmos, buildColliderDebug, createDebugOverlay, updateDebugOverlay } from './debug';
-import { deserializeProbeGrid, type ProbeGrid, sampleProbeGrid } from './light-probes';
+import {
+    buildProbeGizmos,
+    createProbeVolumeMaterial,
+    deserializeProbeGridFile,
+    isProbeVolumeReady,
+    type LoadedProbeGrid,
+    setProbeVolume,
+} from './light-probes';
 import { applyPerformance, initPerformance } from './performance';
 import {
     createPlayer,
@@ -17,8 +24,6 @@ import {
     spawnScatteredDebris,
     updatePhysics,
 } from './physics';
-import { buildProbeGizmos } from './probe-debug';
-import { applyProbeSH, createProbeLitMaterial, type ProbeLitMaterial } from './probe-material';
 import {
     AMBIENT_INTENSITY,
     CAMERA_POSITION,
@@ -27,44 +32,50 @@ import {
     DEBRIS_ANCHOR,
     DEBRIS_COUNT,
     HEMI_INTENSITY,
-    PROBE_INTENSITY,
     PROBE_URL,
     SPLAT_URL,
 } from './scene';
 import './style.css';
 
-// One white mesh paired with its physics body (see physics.ts) and its own probe-lit
-// material. Each frame we copy the body's transform onto the mesh AND sample the baked
-// grid at the mesh's own position into its material's SH uniform — so every box is lit
-// by the local scene colour it is actually floating in (per-mesh, not one shared probe).
-type DebrisMesh = { mesh: THREE.Mesh; body: Debris; material: ProbeLitMaterial };
+// One white mesh paired with its physics body (see physics.ts). Each frame we copy the
+// body's transform onto the mesh; lighting is handled entirely on the GPU by the probe
+// VOLUME (light-probes.ts), which samples the baked SH atlas at each fragment's
+// world position - so every box is lit by the local scene colour it's floating in, and
+// the light even varies across the box's own surface. No per-frame CPU probe work.
+type DebrisMesh = { mesh: THREE.Mesh; body: Debris };
 
-// Build a mesh per spawned body, sized to the body's box half-extents, each with its own
-// per-mesh probe material. Returns the mesh↔body pairs to sync + light each frame.
+// White box material for debris: the probe-volume material when a grid is loaded (positional
+// GI, self-contained in-repo shader), else a plain MeshStandardMaterial (just the fill lights).
+function createDebrisMaterial(): THREE.MeshStandardMaterial {
+    return isProbeVolumeReady()
+        ? createProbeVolumeMaterial()
+        : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, metalness: 0.0 });
+}
+
+// Build a mesh per spawned body, sized to the body's box half-extents. Returns the
+// mesh<->body pairs to sync each frame.
 function createDebrisMeshes(scene: THREE.Scene, debris: Debris[]): DebrisMesh[] {
     return debris.map((body) => {
         const [hx, hy, hz] = body.halfExtents;
-        const material = createProbeLitMaterial();
-        const mesh = new THREE.Mesh(new THREE.BoxGeometry(hx * 2, hy * 2, hz * 2), material);
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(hx * 2, hy * 2, hz * 2), createDebrisMaterial());
         scene.add(mesh);
-        return { mesh, body, material };
+        return { mesh, body };
     });
 }
 
 function init() {
     const scene = new THREE.Scene();
 
-    // Low neutral fill so the debris boxes' shadowed sides don't go fully black. Each
-    // box's own per-mesh probe (see probe-material.ts) is the main, colourful,
-    // position-varying light. Splats are self-lit and ignore all three of these — they
-    // only touch the debris meshes.
+    // Low neutral fill so the debris boxes' shadowed sides don't go fully black. The baked
+    // probe volume (see light-probes.ts) is the main, colourful, position-varying
+    // light. Splats are self-lit and ignore all three of these - they only touch the debris meshes.
     scene.add(new THREE.AmbientLight(0xffffff, AMBIENT_INTENSITY));
     scene.add(new THREE.HemisphereLight(0xbfd4ff, 0x2a1c12, HEMI_INTENSITY));
 
     const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.05, 1000);
     camera.position.copy(CAMERA_POSITION);
 
-    // antialias: false is recommended for Spark — MSAA doesn't help splats and costs perf.
+    // antialias: false is recommended for Spark - MSAA doesn't help splats and costs perf.
     const renderer = new THREE.WebGLRenderer({ antialias: false });
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.setPixelRatio(window.devicePixelRatio);
@@ -77,7 +88,7 @@ function init() {
     const spark = new SparkRenderer({ renderer, coneFov0: 120, coneFov: 160, coneFoveate: 0.5 });
     scene.add(spark);
 
-    // paged: true is REQUIRED for a .rad (LOD-paged) asset — Spark streams only the
+    // paged: true is REQUIRED for a .rad (LOD-paged) asset - Spark streams only the
     // LOD chunks it needs via HTTP Range requests instead of downloading the whole
     // file up front. `splat.initialized` then resolves early (wired up, not fully
     // downloaded); the render loop streams pages in over the next frames.
@@ -99,7 +110,7 @@ function init() {
 
     // Desktop: a zero-g player sphere at the spawn point, driven by the controls (pointer-
     // lock look + WASD/Space/Ctrl thrust + click shoot); the camera rides it. Touch: no
-    // player — the camera sits at the spawn point, aimed at the scene target, and stays put.
+    // player - the camera sits at the spawn point, aimed at the scene target, and stays put.
     let controls: ZeroGControls | null = null;
     if (isTouch) {
         camera.lookAt(CAMERA_TARGET);
@@ -129,7 +140,7 @@ function init() {
         debug,
         physics,
         debris: [] as DebrisMesh[],
-        probeGrid: null as ProbeGrid | null,
+        probe: null as LoadedProbeGrid | null,
         fps: 60,
     };
 
@@ -166,7 +177,7 @@ function shootFromCamera(state: State): void {
     shoot(state, _shootDir);
 }
 
-// Touch: fire toward a screen point — unproject the tap into a ray from the camera. Uses
+// Touch: fire toward a screen point - unproject the tap into a ray from the camera. Uses
 // the canvas rect so it's correct even if the canvas isn't full-window.
 function shootFromScreen(state: State, clientX: number, clientY: number): void {
     const rect = state.renderer.domElement.getBoundingClientRect();
@@ -176,82 +187,62 @@ function shootFromScreen(state: State, clientX: number, clientY: number): void {
     shoot(state, _shootDir);
 }
 
-// Per-frame: copy each body's simulated transform onto its display mesh, and sample the
-// baked grid at THAT mesh's position into its own material's SH — so every box is lit by
-// the local scene colour it's actually floating in. Returns the cluster centroid (used
-// only for the debug readout). Bodies are pooled, so we re-fetch by id, never hold refs.
-const _centroid = new THREE.Vector3();
-const _sampleProbe = new THREE.LightProbe(); // scratch target for sampleProbeGrid
-
-function syncDebris(state: State): THREE.Vector3 {
-    _centroid.set(0, 0, 0);
-    let n = 0;
-    for (const { mesh, body, material } of state.debris) {
+// Per-frame: copy each body's simulated transform onto its display mesh. Lighting is all
+// on the GPU now (the probe-volume material samples the SH atlas per fragment), so there's
+// no per-mesh probe work here. Bodies are pooled, so we re-fetch by id, never hold refs.
+function syncDebris(state: State): void {
+    for (const { mesh, body } of state.debris) {
         const rb = rigidBody.get(state.physics.world, body.id);
         if (!rb) continue;
         mesh.position.set(rb.position[0], rb.position[1], rb.position[2]);
         mesh.quaternion.set(rb.quaternion[0], rb.quaternion[1], rb.quaternion[2], rb.quaternion[3]);
-        if (state.probeGrid) {
-            sampleProbeGrid(state.probeGrid, mesh.position.x, mesh.position.y, mesh.position.z, _sampleProbe);
-            applyProbeSH(material, _sampleProbe.sh, PROBE_INTENSITY);
-        }
-        _centroid.add(mesh.position);
-        n++;
     }
-    if (n > 0) _centroid.multiplyScalar(1 / n);
-    return _centroid;
 }
-
-const _sampledColor = new THREE.Color();
-const SH_Y00 = 0.28209479; // DC SH coeff -> average radiance colour (for the readout)
 
 function update(state: State, dt: number) {
     // Order matters: thrust the player + servo any held box (pre-step), step the sim so
-    // collisions/momentum resolve, move the debris meshes + light each from its own probe
-    // (per-mesh, see syncDebris), then snap the camera to the player body's new position.
-    // On touch there are no controls — the camera is stationary — so we skip both steps.
+    // collisions/momentum resolve, move the debris meshes, then snap the camera to the
+    // player body's new position. On touch there are no controls - the camera is
+    // stationary - so we skip both steps.
     if (state.controls) updateZeroGControls(state.controls, dt);
     updatePhysics(state.physics, dt);
-    const centroid = syncDebris(state);
+    syncDebris(state);
     if (state.controls) syncZeroGCamera(state.controls);
 
-    // Debug readout only: the DC radiance colour at the debris centroid.
-    if (state.probeGrid && state.debris.length > 0) {
-        sampleProbeGrid(state.probeGrid, centroid.x, centroid.y, centroid.z, _sampleProbe);
-    }
-    const c0 = _sampleProbe.sh.coefficients[0];
-    _sampledColor.setRGB(Math.max(0, c0.x) * SH_Y00, Math.max(0, c0.y) * SH_Y00, Math.max(0, c0.z) * SH_Y00);
-
     applyPerformance(state.perf, state.spark);
+    const res = state.probe?.resolution;
     updateDebugOverlay(state.debug, state.camera, {
         fps: state.fps,
         spark: state.spark,
-        probeCount: state.probeGrid?.positions.length ?? 0,
-        sampledColor: _sampledColor,
+        probeCount: res ? res.x * res.y * res.z : 0,
     });
     state.renderer.render(state.scene, state.camera);
 }
 
 async function load(state: State) {
-    // Wait for the splat to be wired up (with paged streaming this is early — pages
+    // Wait for the splat to be wired up (with paged streaming this is early - pages
     // stream in over the next frames driven by the render loop).
     await state.splat.initialized;
 
-    // Load the precomputed probe grid (baked offline: pnpm bake:probes). Without it
-    // the debris boxes just use the flat fill lights.
+    // Load the precomputed probe volume (baked offline: pnpm bake:probes). Without it the
+    // debris boxes just use the flat fill lights. setProbeVolume must run BEFORE the debris
+    // meshes are created (below) so their material samples a bound texture from first compile.
     try {
         const res = await fetch(PROBE_URL);
         if (res.ok) {
-            state.probeGrid = deserializeProbeGrid(await res.text());
-            const gizmos = buildProbeGizmos(state.probeGrid);
+            const loaded = deserializeProbeGridFile(await res.text());
+            setProbeVolume(loaded);
+            state.probe = loaded;
+            const gizmos = buildProbeGizmos(loaded);
             state.scene.add(gizmos);
             attachProbeGizmos(state.debug, gizmos);
-            console.log(`probe grid: loaded ${state.probeGrid.positions.length} probes`);
+            const r = loaded.resolution;
+            console.log(`probe volume: loaded ${r.x}x${r.y}x${r.z} grid, ${loaded.seedPositions.length} debris-seed spots`);
         } else {
-            console.warn('no light-probes.json — run `pnpm bake:probes` to create one');
+            console.warn('no light-probes.json - run `pnpm bake:probes` to create one');
         }
     } catch (err) {
-        console.warn('failed to load probe grid:', err);
+        console.warn('failed to load probe volume:', err);
     }
 
     // Add the splat scene's collision geometry, then drop the debris in on top of it
@@ -262,18 +253,20 @@ async function load(state: State) {
         buildColliderDebug(state.debug, state.physics.world); // fill the (hidden) debug wireframe
         console.log(`collider loaded: ${collider.positions.length / 3} verts, ${collider.indices.length / 3} tris`);
     } catch (err) {
-        console.warn('failed to load collider — debris will float without collisions:', err);
+        console.warn('failed to load collider - debris will float without collisions:', err);
     }
 
-    // Scatter debris across the ship at random probe-grid points (open spots near
-    // surfaces); if the grid didn't load, fall back to a single cluster at the anchor.
-    const debris = state.probeGrid
-        ? spawnScatteredDebris(
-              state.physics,
-              state.probeGrid.positions.map((p) => [p.x, p.y, p.z]),
-              DEBRIS_COUNT,
-          )
-        : spawnDebris(state.physics, [DEBRIS_ANCHOR.x, DEBRIS_ANCHOR.y, DEBRIS_ANCHOR.z], DEBRIS_COUNT);
+    // Scatter debris across the ship at the baked seed points (open spots near surfaces);
+    // if the volume didn't load (or culled every cell), fall back to a cluster at the anchor.
+    const seeds = state.probe?.seedPositions ?? [];
+    const debris =
+        seeds.length > 0
+            ? spawnScatteredDebris(
+                  state.physics,
+                  seeds.map((p) => [p.x, p.y, p.z]),
+                  DEBRIS_COUNT,
+              )
+            : spawnDebris(state.physics, [DEBRIS_ANCHOR.x, DEBRIS_ANCHOR.y, DEBRIS_ANCHOR.z], DEBRIS_COUNT);
     state.debris = createDebrisMeshes(state.scene, debris);
     console.log(`spawned ${state.debris.length} debris boxes`);
 }
@@ -286,7 +279,7 @@ function hideLoading() {
     setTimeout(() => el.remove(), 700); // after the CSS fade
 }
 
-// `splat.initialized` only means the .rad is wired up — the splats aren't on screen
+// `splat.initialized` only means the .rad is wired up - the splats aren't on screen
 // until Spark has streamed in the LOD pages, which the render loop drives.
 // `spark.activeSplats` climbs from 0 as pages arrive, so we keep the loader up until
 // it crosses a fraction of the model total (or a timeout backstop fires).

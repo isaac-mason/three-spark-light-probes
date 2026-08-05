@@ -14,8 +14,8 @@ export type DebugOverlay = {
     /** The probe-gizmo group, set once the grid loads (attachProbeGizmos). */
     probeGroup: THREE.Group | null;
     /**
-     * Wireframe of the static physics collider. Built once (buildColliderDebug) — the
-     * collider never moves — and toggled on/off with the "collider debug" checkbox.
+     * Wireframe of the static physics collider. Built once (buildColliderDebug) - the
+     * collider never moves - and toggled on/off with the "collider debug" checkbox.
      * Add it to the scene in index.ts.
      */
     colliderLines: THREE.LineSegments;
@@ -125,7 +125,7 @@ export function createDebugOverlay(perf: Performance, isTouch = false): DebugOve
     caret.style.cssText = 'margin-left:auto;color:#fff;font-size:15px;line-height:1';
     header.append(title, caret);
 
-    // Static collider wireframe — built once (buildColliderDebug), coloured per-vertex.
+    // Static collider wireframe - built once (buildColliderDebug), coloured per-vertex.
     // frustumCulled off so it never vanishes when its (huge) bounds leave the frustum.
     const colliderLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true }));
     colliderLines.visible = false;
@@ -170,7 +170,7 @@ export function createDebugOverlay(perf: Performance, isTouch = false): DebugOve
         'cursor:text',
     ].join(';');
 
-    // The collapsible body — everything under the header. The panel width is fixed, so a
+    // The collapsible body - everything under the header. The panel width is fixed, so a
     // plain display toggle is enough; it doesn't affect width either way.
     const body = document.createElement('div');
     body.style.cssText = 'display:flex;flex-direction:column;gap:8px';
@@ -179,7 +179,7 @@ export function createDebugOverlay(perf: Performance, isTouch = false): DebugOve
     function setExpanded(expanded: boolean): void {
         overlay.enabled = expanded;
         body.style.display = expanded ? 'flex' : 'none';
-        caret.textContent = expanded ? '▾' : '▸'; // ▾ / ▸
+        caret.textContent = expanded ? 'v' : '>'; // v / >
     }
     header.addEventListener('click', () => setExpanded(!overlay.enabled));
     setExpanded(false); // start collapsed
@@ -261,8 +261,7 @@ export function buildColliderDebug(overlay: DebugOverlay, world: World): void {
 export type DebugInfo = {
     fps: number;
     spark: SparkRenderer;
-    probeCount: number;
-    sampledColor: THREE.Color; // the DC radiance colour the lit object is sampling
+    probeCount: number; // total cells in the loaded probe volume (nx*ny*nz), 0 if none
 };
 
 export function updateDebugOverlay(overlay: DebugOverlay, camera: THREE.PerspectiveCamera, info: DebugInfo): void {
@@ -270,7 +269,6 @@ export function updateDebugOverlay(overlay: DebugOverlay, camera: THREE.Perspect
 
     const p = camera.position;
     camera.getWorldDirection(_look);
-    const c = info.sampledColor;
     const active = info.spark.activeSplats.toLocaleString();
     const max = info.spark.maxSplats.toLocaleString();
     overlay.text.textContent =
@@ -278,7 +276,7 @@ export function updateDebugOverlay(overlay: DebugOverlay, camera: THREE.Perspect
         `pos     ${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}\n` +
         `look    ${_look.x.toFixed(2)}, ${_look.y.toFixed(2)}, ${_look.z.toFixed(2)}\n` +
         `splats  ${active} / ${max}  (lod x${info.spark.lodSplatScale.toFixed(2)})\n` +
-        `probes  ${info.probeCount}  sampled rgb ${c.r.toFixed(2)}, ${c.g.toFixed(2)}, ${c.b.toFixed(2)}`;
+        `probes  ${info.probeCount} cells`;
 }
 
 const _look = new THREE.Vector3();

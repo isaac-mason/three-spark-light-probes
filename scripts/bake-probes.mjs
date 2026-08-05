@@ -2,7 +2,7 @@
  * Offline light-probe bake.
  *
  * Spins up the Vite dev server, drives the /bake.html page in real *system* Chrome
- * (Spark renders Gaussian splats through WebGL2 — headless Chromium / SwiftShader
+ * (Spark renders Gaussian splats through WebGL2 - headless Chromium / SwiftShader
  * render them faithlessly, so we must use a real GPU, headed), captures the SH probe
  * grid the page bakes, and writes it to public/light-probes.json.
  *
@@ -18,7 +18,7 @@ import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
 
 const OUT = 'public/light-probes.json';
-const BAKE_TIMEOUT_MS = 15 * 60 * 1000; // generous — a dense grid is a lot of captures
+const BAKE_TIMEOUT_MS = 30 * 60 * 1000; // generous - a dense grid is a lot of captures
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const server = await createServer({ server: { host: '127.0.0.1' } });
@@ -30,7 +30,7 @@ if (!localBase) {
     process.exit(1);
 }
 const bakeUrl = new URL('bake.html', localBase).href;
-console.log(`vite serving ${localBase}\ndriving ${bakeUrl} in system Chrome…`);
+console.log(`vite serving ${localBase}\ndriving ${bakeUrl} in system Chrome...`);
 
 const browser = await chromium.launch({
     channel: 'chrome', // real Google Chrome, not bundled Chromium
@@ -87,4 +87,4 @@ if (error) {
     console.error('bake failed:', error);
     process.exit(1);
 }
-console.log('bake complete ✓');
+console.log('bake complete');
